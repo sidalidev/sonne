@@ -673,6 +673,68 @@ test("v3 : 10 au plus en file, sans doublon de nonce, sans toucher aux v2", asyn
   await telephone.fermer();
 });
 
+/** POST /api/cmd depuis une adresse donnée (relais derrière un proxy de confiance). */
+async function postCmdDepuis(base, ip, id, corps) {
+  const res = await fetch(`${base}/api/cmd`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Sonne-Id": id, "X-Forwarded-For": ip },
+    body: JSON.stringify(corps),
+  });
+  return { statut: res.status, corps: await res.json() };
+}
+
+test("file pleine : une autre adresse qui inonde la file ne pousse pas dehors le vrai ring", async (t) => {
+  const r = await relais(t, { faireConfianceAuProxy: true, limiteId: 1000 });
+  const vrai = v3("ring", Date.now());
+  assert.deepEqual((await postCmdDepuis(r.http, "1.1.1.1", V.id, vrai)).corps, { delivered: false, queued: true });
+  // Des commandes bien formées en nombre, depuis une autre adresse (fausses : le téléphone les jettera).
+  const faux = [];
+  for (let i = 0; i < 3 * FILE_V3; i++) {
+    const c = v3("ping", Date.now() + i, genererSecret());
+    faux.push(c);
+    assert.equal((await postCmdDepuis(r.http, "6.6.6.6", V.id, c)).statut, 200);
+  }
+  // Même chose pour la file v2 d'un type (transition).
+  const vraiV2 = signCmd(V.S, "ring", Date.now());
+  await postCmdDepuis(r.http, "1.1.1.1", V.id, vraiV2);
+  const fauxV2 = [];
+  for (let i = 0; i < 12; i++) {
+    const c = signCmd(genererSecret(), "ring", Date.now() + i);
+    fauxV2.push(c);
+    await postCmdDepuis(r.http, "6.6.6.6", V.id, c);
+  }
+  const telephone = ouvrirTelephone(r);
+  await telephone.ouvert;
+  const file = (await telephone.prochain("welcome")).queued;
+  assert.deepEqual(
+    file.filter((m) => m.v === 3),
+    [vrai, ...faux.slice(-(FILE_V3 - 1))],
+  );
+  assert.deepEqual(
+    file.filter((m) => m.v !== 3),
+    [vraiV2, ...fauxV2.slice(-4)],
+  );
+  await telephone.fermer();
+});
+
+test("limite par id épuisée par une adresse : les autres gardent leur réserve", async (t) => {
+  const r = await relais(t, { faireConfianceAuProxy: true });
+  for (let i = 0; i < 20; i++) {
+    assert.equal((await postCmdDepuis(r.http, "6.6.6.6", V.id, v3("ping", Date.now() + i, genererSecret()))).statut, 200);
+  }
+  assert.equal((await postCmdDepuis(r.http, "6.6.6.6", V.id, v3("ping"))).statut, 429);
+  // Le vrai expéditeur passe encore, 5 fois par minute.
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual((await postCmdDepuis(r.http, "1.1.1.1", V.id, v3("ring", Date.now() + i))).corps, {
+      delivered: false,
+      queued: true,
+    });
+  }
+  assert.equal((await postCmdDepuis(r.http, "1.1.1.1", V.id, v3("ring"))).statut, 429);
+  // L'adresse qui a épuisé la limite reste refusée.
+  assert.equal((await postCmdDepuis(r.http, "6.6.6.6", V.id, v3("ping"))).statut, 429);
+});
+
 test("v3 : commandes en vol relivrées si la connexion meurt avant un état", async (t) => {
   const r = await relais(t);
   const ancien = ouvrirTelephone(r);

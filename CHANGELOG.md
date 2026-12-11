@@ -1,5 +1,11 @@
 # Changelog
 
+## Relay 1.2.1 (2026-12-11)
+
+- Someone who knows your phone's id can no longer push your real Ring out of the waiting list while the phone is offline. When the list is full, the sender with the most waiting commands loses its oldest one, not you.
+- Burning the per-phone limit of 20 commands a minute no longer silences you: every sender still gets 5 commands a minute to that phone.
+- Sender addresses are only held in memory next to the waiting commands, never written or logged. App and web page unchanged.
+
 ## 1.7.0 (2026-10-27)
 
 - Sonne has its own color now: honey, the same in the icon, the app, the notifications and the web page. It no longer follows your wallpaper, so it looks the same on every phone, in light and dark.

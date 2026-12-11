@@ -18,6 +18,9 @@ services:
       - SONNE_TRUST_PROXY=1
       # Mise à jour intégrée de l'app : android.json et APK publiés par tools/release-android.sh.
       - SONNE_RELEASES_DIR=/releases
+      # Transition v2 -> v3 : 1 tant que les conditions de coupure de docs/PROTOCOL.md
+      # (« Transition, then cut-off ») ne sont pas réunies ; 0 avec le relais et la page 1.7.
+      - SONNE_CMD_V2=1
     volumes:
       # Host folder of published versions (android.json and APKs), set in the environment or in deploy/.env.
       - ${SONNE_RELEASES_HOST_DIR:?set SONNE_RELEASES_HOST_DIR to the host folder of published versions}:/releases:ro

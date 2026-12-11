@@ -75,6 +75,11 @@ const PREFIXE_ID = "sonne.id.";
 const FILE_PAR_TYPE = 5;
 /** Nombre de commandes v3 gardées en file (types invisibles : toutes ensemble). */
 export const FILE_V3 = 10;
+/**
+ * Commandes par minute qu'une adresse garde vers un id, même quand la limite par id est
+ * épuisée : quelqu'un qui connaît l'id ne peut pas faire taire les autres expéditeurs.
+ */
+export const RESERVE_PAR_IP = 5;
 
 /** Réponse à une commande v2 quand le relais n'accepte plus que la v3 (après la coupure). */
 export const ERREUR_ANCIEN_FORMAT = "old command format: reload the page or update the app";
@@ -199,14 +204,18 @@ const court = (id) => (typeof id === "string" ? id.slice(0, 6) : "?");
 function limiteur(max, fenetre = MINUTE) {
   const compteurs = new Map();
   return {
-    autorise(cle, maintenant = Date.now()) {
+    /** Compte une tentative et renvoie le nombre de tentatives de la fenêtre en cours. */
+    compter(cle, maintenant = Date.now()) {
       let c = compteurs.get(cle);
       if (!c || maintenant - c.debut >= fenetre) {
         c = { debut: maintenant, n: 0 };
         compteurs.set(cle, c);
       }
       c.n += 1;
-      return c.n <= max;
+      return c.n;
+    },
+    autorise(cle, maintenant = Date.now()) {
+      return this.compter(cle, maintenant) <= max;
     },
     nettoyer(maintenant = Date.now()) {
       for (const [cle, c] of compteurs) if (maintenant - c.debut >= fenetre) compteurs.delete(cle);
@@ -222,7 +231,7 @@ function limiteur(max, fenetre = MINUTE) {
  * Options (toutes facultatives) :
  *   port, hote, dossierWeb, fileMs (durée de la file d'attente),
  *   pingMs et delaiMortMs (contrôleurs), pingTelephoneMs et delaiMortTelephoneMs (téléphone),
- *   limiteId, limiteIp, maxConnexionsParIp, maxConnexions, maxCtrlsParId,
+ *   limiteId, limiteIp, reserveParIp, maxConnexionsParIp, maxConnexions, maxCtrlsParId,
  *   faireConfianceAuProxy, silencieux,
  *   dossierReleases (APK et android.json de la mise à jour intégrée ; absent = routes 404),
  *   accepterV2 (true pendant la transition de la 1.6 : commandes v2 encore relayées ; false après la coupure).
@@ -241,6 +250,7 @@ export function demarrer(options = {}) {
     delaiMortTelephoneMs: 10 * MINUTE,
     limiteId: 20,
     limiteIp: 60,
+    reserveParIp: RESERVE_PAR_IP,
     maxConnexionsParIp: 20,
     maxConnexions: 10_000,
     maxCtrlsParId: 16,
@@ -281,7 +291,9 @@ export function demarrer(options = {}) {
   // État en mémoire, par id.
   // -------------------------------------------------------------------------
   /**
-   * id -> { phone, ctrls: Set, lastSeen, file: [{ msg, recue }], enVol: [{ msg, recue }] }
+   * id -> { phone, ctrls: Set, lastSeen, file: [{ msg, recue, ip }], enVol: [{ msg, recue, ip }] }
+   * ip : adresse de l'expéditeur (clé de cleIp), en mémoire seulement, pour répartir la file
+   * pleine entre expéditeurs ; jamais écrite ni journalisée.
    * file : commandes en attente, livrées dans l'ordre de réception : v2 ring et stop (les
    * FILE_PAR_TYPE dernières de chaque type) et v3 (les FILE_V3 dernières, types invisibles).
    * enVol : commandes livrées au téléphone (toutes les v3, les v2 ring et stop) mais pas encore
@@ -291,6 +303,8 @@ export function demarrer(options = {}) {
   const canaux = new Map();
   const parId = limiteur(o.limiteId);
   const parIp = limiteur(o.limiteIp);
+  /** Commandes par (id, adresse) : la réserve de chaque expéditeur quand l'id est épuisé. */
+  const parIdIp = limiteur(o.reserveParIp);
   /** Connexions WebSocket ouvertes (ou en cours d'ouverture) par adresse, et au total. */
   const ouvertesParIp = new Map();
   let ouvertesTotal = 0;
@@ -305,25 +319,33 @@ export function demarrer(options = {}) {
   }
 
   /**
-   * Ajoute une commande à la file, sans doublon de nonce. v3 : les FILE_V3 dernières (le relais
-   * ne voit pas leur type). v2 : FILE_PAR_TYPE au plus par type.
+   * Ajoute une commande à la file, sans doublon de nonce. v3 : FILE_V3 au plus (le relais ne
+   * voit pas leur type). v2 : FILE_PAR_TYPE au plus par type.
+   * File pleine : sort la plus ancienne de l'adresse qui en a le plus dans le groupe. Un seul
+   * expéditeur garde ses dernières, comme avant ; quelqu'un qui connaît l'id et inonde la file
+   * ne pousse dehors que ses propres commandes, pas le vrai ring d'une autre adresse.
    */
-  function mettreEnFile(c, msg, recue) {
+  function mettreEnFile(c, msg, recue, ip) {
     if (c.file.some((e) => e.msg.nonce === msg.nonce)) return;
-    c.file.push({ msg, recue });
+    c.file.push({ msg, recue, ip });
     const v3 = estV3(msg);
     const garde = v3 ? FILE_V3 : FILE_PAR_TYPE;
-    const memeGroupe = c.file
-      .filter((e) => (v3 ? estV3(e.msg) : !estV3(e.msg) && e.msg.cmd === msg.cmd))
-      .sort((a, b) => a.recue - b.recue);
-    for (const e of memeGroupe.slice(0, Math.max(0, memeGroupe.length - garde))) {
-      c.file.splice(c.file.indexOf(e), 1);
+    const memeGroupe = () =>
+      c.file.filter((e) => (v3 ? estV3(e.msg) : !estV3(e.msg) && e.msg.cmd === msg.cmd));
+    for (let groupe = memeGroupe(); groupe.length > garde; groupe = memeGroupe()) {
+      const parAdresse = new Map();
+      for (const e of groupe) parAdresse.set(e.ip, (parAdresse.get(e.ip) ?? 0) + 1);
+      const plus = Math.max(...parAdresse.values());
+      const sortante = groupe
+        .filter((e) => parAdresse.get(e.ip) === plus)
+        .reduce((a, b) => (b.recue < a.recue ? b : a));
+      c.file.splice(c.file.indexOf(sortante), 1);
     }
   }
 
   /** Remet en file les commandes en vol (connexion perdue avant un état du téléphone). */
   function reprendreEnVol(c) {
-    for (const e of c.enVol) mettreEnFile(c, e.msg, e.recue);
+    for (const e of c.enVol) mettreEnFile(c, e.msg, e.recue, e.ip);
     c.enVol = [];
   }
 
@@ -384,9 +406,12 @@ export function demarrer(options = {}) {
       stats.refusForme += 1;
       return { statut: 400, corps: { error: "invalid command" } };
     }
-    // Les deux compteurs avancent à chaque tentative.
+    // Les compteurs avancent à chaque tentative. Limite par id épuisée : chaque adresse garde
+    // encore reserveParIp commandes par minute vers cet id, pour qu'un tiers qui connaît l'id
+    // ne puisse pas faire taire le vrai expéditeur en épuisant la limite.
     const okIp = parIp.autorise(ip);
-    const okId = parId.autorise(id);
+    const nIdIp = parIdIp.compter(`${id}|${ip}`);
+    const okId = parId.autorise(id) || nIdIp <= o.reserveParIp;
     if (!okIp || !okId) {
       stats.refusDebit += 1;
       return { statut: 429, corps: { error: "trop de commandes, réessaie dans une minute" } };
@@ -402,14 +427,14 @@ export function demarrer(options = {}) {
       envoyer(c.phone, msg);
       stats.livrees += 1;
       if (garder) {
-        c.enVol.push({ msg, recue: Date.now() });
+        c.enVol.push({ msg, recue: Date.now(), ip });
         c.enVol = c.enVol.slice(-(2 * FILE_PAR_TYPE + FILE_V3));
       }
       return { statut: 200, corps: { delivered: true } };
     }
     if (garder) {
       // Plusieurs commandes gardées : une commande fausse ne peut pas effacer la bonne.
-      mettreEnFile(c, msg, Date.now());
+      mettreEnFile(c, msg, Date.now(), ip);
       stats.enFile += 1;
       return { statut: 200, corps: { delivered: false, queued: true } };
     }
@@ -827,6 +852,7 @@ export function demarrer(options = {}) {
     const maintenant = Date.now();
     parId.nettoyer(maintenant);
     parIp.nettoyer(maintenant);
+    parIdIp.nettoyer(maintenant);
     for (const id of [...canaux.keys()]) oublierSiVide(id, maintenant);
     minutes += 1;
     if (minutes % 15 === 0) {
