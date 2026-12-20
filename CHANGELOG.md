@@ -1,5 +1,9 @@
 # Changelog
 
+## Relay 1.2.2 (2026-12-20)
+
+- The relay uses a fixed version of its WebSocket library (ws 8.23): a client could make it use more and more memory by flooding it with pings. App and web page unchanged.
+
 ## Relay 1.2.1 (2026-12-11)
 
 - Someone who knows your phone's id can no longer push your real Ring out of the waiting list while the phone is offline. When the list is full, the sender with the most waiting commands loses its oldest one, not you.

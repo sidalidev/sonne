@@ -21,6 +21,7 @@ import {
 } from "../crypto.js";
 
 const V = JSON.parse(readFileSync(new URL("../../docs/VECTEURS.json", import.meta.url), "utf8"));
+const PAQUET = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 // ---------------------------------------------------------------------------
 // Outils
@@ -151,7 +152,7 @@ test("livraison d'une commande et accusé d'état chiffré", async (t) => {
   assert.equal(sante.phones, 1);
   assert.equal(sante.ctrls, 2);
   assert.equal(typeof sante.uptime, "number");
-  assert.equal(sante.version, "1.2.0");
+  assert.equal(sante.version, PAQUET.version);
 
   await Promise.all([telephone.fermer(), ctrl.fermer(), ctrl2.fermer()]);
 });

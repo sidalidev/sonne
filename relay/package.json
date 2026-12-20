@@ -1,6 +1,6 @@
 {
   "name": "sonne-relay",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Relais WebSocket de Sonne : fait sonner un téléphone Android depuis une page web, sans compte.",
   "license": "Apache-2.0",
   "private": true,
@@ -15,6 +15,6 @@
     "vecteurs": "node scripts/genere-vecteurs.js"
   },
   "dependencies": {
-    "ws": "^8.22.0"
+    "ws": "^8.23.4"
   }
 }
